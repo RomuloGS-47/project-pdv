@@ -1,4 +1,4 @@
-import { getState, removeFromCarrinho } from './state.js';
+import { getState, cartTotal } from './state.js';
 
 // --- Referências DOM ---
 export const dom = {
@@ -48,6 +48,10 @@ export function showSection(sectionId) {
 }
 
 // --- Funções de Renderização ---
+const escapeHtml = (value) => String(value).replace(/[&<>"']/g, char => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+}[char]));
+
 export function renderEstoque() {
     const { estoque } = getState();
     dom.estoqueLista.innerHTML = estoque.length === 0
@@ -55,11 +59,11 @@ export function renderEstoque() {
         : estoque.map(item => `
             <div class="p-3 bg-white rounded-lg border flex justify-between items-center shadow-sm">
                 <div>
-                    <p class="font-semibold">${item.nome}</p>
+                    <p class="font-semibold">${escapeHtml(item.nome)}</p>
                     <p class="text-sm text-gray-600">Valor: ${formatCurrency(item.valor)}</p>
                 </div>
                 <span class="text-lg font-bold ${item.quantidade < 5 ? 'text-red-500' : 'text-green-600'}">
-                    Qtd: ${item.quantidade}
+                    Qtd: ${escapeHtml(item.quantidade)}
                 </span>
             </div>
         `).join('');
@@ -68,40 +72,40 @@ export function renderEstoque() {
 export function renderProdutosSelect() {
     const { estoque } = getState();
     dom.produtoSelect.innerHTML = estoque.map(item =>
-        `<option value="${item.id}">${item.nome} (${formatCurrency(item.valor)})</option>`
+        `<option value="${escapeHtml(item.id)}">${escapeHtml(item.nome)} (${formatCurrency(item.valor)})</option>`
     ).join('');
     dom.produtoSelect.disabled = estoque.length === 0;
 }
 
 export function renderCarrinho() {
-    const { carrinho } = getState();
+    const { carrinho, finalizando } = getState();
     if (carrinho.length === 0) {
         dom.carrinhoLista.innerHTML = '<li class="italic">Carrinho vazio.</li>';
     } else {
         dom.carrinhoLista.innerHTML = carrinho.map((item, index) => `
             <li class="flex justify-between items-center p-2 bg-white rounded-md shadow-sm">
-                <span>${item.nome} (${item.quantidade}x)</span>
+                <span>${escapeHtml(item.nome)} (${escapeHtml(item.quantidade)}x)</span>
                 <span>${formatCurrency(item.valor * item.quantidade)}</span>
-                <button onclick="window.app.removerDoCarrinho(${index})" class="text-red-500 hover:text-red-700">&times;</button>
+                <button type="button" data-cart-index="${index}" aria-label="Remover item" class="text-red-500 hover:text-red-700">&times;</button>
             </li>
         `).join('');
     }
-    const total = carrinho.reduce((sum, item) => sum + item.valor * item.quantidade, 0);
+    const total = cartTotal(carrinho);
     dom.totalVendaDisplay.textContent = formatCurrency(total);
-    dom.btnFinalizarVenda.disabled = carrinho.length === 0;
+    dom.btnFinalizarVenda.disabled = carrinho.length === 0 || Boolean(finalizando);
 }
 
 export function renderRelatorio() {
     const { vendas } = getState();
-    const total = vendas.reduce((sum, v) => sum + v.total, 0);
+    const total = vendas.reduce((cents, v) => cents + Math.round(v.total * 100), 0) / 100;
     dom.faturamentoTotalDisplay.textContent = formatCurrency(total);
     dom.relatorioVendasLista.innerHTML = vendas.length === 0
         ? '<p class="italic">Nenhuma venda hoje.</p>'
         : vendas.map(v => `
             <div class="p-2 border-b">
-                <span>ID: ${v.id.substring(0, 5)}...</span> |
+                <span>ID: ${escapeHtml(v.id.substring(0, 5))}...</span> |
                 <span>Total: ${formatCurrency(v.total)}</span> |
-                <span>Itens: ${v.itens.map(i => i.nome).join(', ')}</span>
+                <span>Itens: ${escapeHtml(v.itens.map(i => i.nome).join(', '))}</span>
             </div>
         `).join('');
 }

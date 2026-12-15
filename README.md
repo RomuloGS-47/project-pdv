@@ -18,10 +18,18 @@ Abra [http://127.0.0.1:8000/](http://127.0.0.1:8000/). Não crie o arquivo `fire
 
 1. Escolha um produto e coloque uma unidade no carrinho. Confira se o total muda.
 2. Tente adicionar uma quantidade maior que o estoque. O sistema deve recusar.
-3. Tente finalizar a venda ou salvar um produto. No modo de demonstração, essas gravações ficam desativadas.
+3. Adicione unidades em duas etapas. A soma no carrinho não pode ultrapassar o saldo.
+4. Finalize e confira a baixa na aba **Estoque** e o valor em **Relatório Diário**.
+5. Cadastre um produto de teste. Ao recarregar, vendas e estoque retornam à amostra inicial.
+
+O modo de demonstração guarda os dados apenas na memória da aba. Não envia dados ao Firebase e não serve como caixa real.
 
 ## Integração com Firebase
 
 O código inclui autenticação anônima e integração com Firestore. Se for estudar essa parte, use um projeto Firebase de teste, configure `firebase-config.js` a partir de [`firebase-config.example.js`](firebase-config.example.js) e revise as regras do Firestore antes de conectar. Não use dados reais nem trate o modo de teste como autorização para gravações abertas.
 
 [Como contribuir](CONTRIBUTING.md) · [Licença MIT](LICENSE)
+
+## Teste automatizado
+
+Com Node.js 22 ou superior, rode `node --test tests/demo.test.mjs`. O teste simula os controles da interface e verifica carrinho, estoque e relatório em memória. Não conecta ao Firebase.

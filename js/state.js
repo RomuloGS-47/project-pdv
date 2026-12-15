@@ -31,3 +31,7 @@ export function removeFromCarrinho(index) {
 export function clearCarrinho() {
     state.carrinho = [];
 }
+
+export function cartTotal(items) {
+    return items.reduce((cents, item) => cents + Math.round(item.valor * 100) * item.quantidade, 0) / 100;
+}

@@ -6,16 +6,15 @@ let firebase;
 
 export async function initFirebase() {
     try {
+        const configModule = await import('../firebase-config.js');
         const firebaseAppModule = await import("https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js");
         const firebaseAuthModule = await import("https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js");
         const firestoreModule = await import("https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js");
-        const configModule = await import('../firebase-config.js');
 
         firebase = {
             initializeApp: firebaseAppModule.initializeApp,
             getAuth: firebaseAuthModule.getAuth,
             signInAnonymously: firebaseAuthModule.signInAnonymously,
-            onAuthStateChanged: firebaseAuthModule.onAuthStateChanged,
             getFirestore: firestoreModule.getFirestore,
             doc: firestoreModule.doc,
             setDoc: firestoreModule.setDoc,
@@ -24,8 +23,7 @@ export async function initFirebase() {
             query: firestoreModule.query,
             where: firestoreModule.where,
             Timestamp: firestoreModule.Timestamp,
-            addDoc: firestoreModule.addDoc,
-            updateDoc: firestoreModule.updateDoc,
+            runTransaction: firestoreModule.runTransaction,
         };
 
         const app = firebase.initializeApp(configModule.firebaseConfig);
@@ -33,15 +31,9 @@ export async function initFirebase() {
         auth = firebase.getAuth(app);
         setState({ appId: configModule.firebaseConfig.appId });
 
-        await firebase.signInAnonymously(auth);
-        return new Promise(resolve => {
-            firebase.onAuthStateChanged(auth, (user) => {
-                if (user) {
-                    setState({ userId: user.uid });
-                    resolve(user);
-                }
-            });
-        });
+        const { user } = await firebase.signInAnonymously(auth);
+        setState({ userId: user.uid });
+        return user;
     } catch (error) {
         console.warn("Falha na inicialização do Firebase:", error);
         setState({ isLocalTestMode: true });
@@ -51,13 +43,8 @@ export async function initFirebase() {
 
 const getCollectionPath = (name) => `/artifacts/${getState().appId}/public/data/${name}`;
 
-// IMPORTANTE: Certifique-se de configurar as Regras de Segurança do Firebase
-// para proteger seus dados. Por exemplo, para permitir apenas leitura/escrita
-// autenticada ou baseada em permissões específicas.
-// Exemplo de regras para Firestore:
-// match /artifacts/{appId}/public/data/{collection}/{document} {
-//   allow read, write: if request.auth != null;
-// }
+// A integração exige regras próprias de autorização. Não habilite gravação geral
+// para usuários anônimos; a demonstração local independe do Firebase.
 
 export function listenToEstoque() {
     firebase.onSnapshot(firebase.collection(db, getCollectionPath('estoque')), (snapshot) => {
@@ -88,16 +75,21 @@ export async function saveProductToFirebase(nome, valor, quantidade) {
 }
 
 export async function finalizeSaleInFirebase(venda, carrinho) {
-    const { estoque } = getState(); // Pega o estado atual do estoque
-    await firebase.addDoc(firebase.collection(db, getCollectionPath('vendas')), venda);
-    for (const itemVendido of carrinho) {
-        const itemEstoque = estoque.find(e => e.id === itemVendido.id);
-        if (itemEstoque) {
-            // CORREÇÃO: Calcula a nova quantidade baseada no estoque atual
-            const newQty = Math.max(0, itemEstoque.quantidade - itemVendido.quantidade);
-            await firebase.updateDoc(firebase.doc(db, getCollectionPath('estoque'), itemVendido.id), { quantidade: newQty });
-        }
-    }
+    const vendaRef = firebase.doc(firebase.collection(db, getCollectionPath('vendas')));
+    await firebase.runTransaction(db, async transaction => {
+        const produtos = await Promise.all(carrinho.map(async item => {
+            const ref = firebase.doc(db, getCollectionPath('estoque'), item.id);
+            const snapshot = await transaction.get(ref);
+            const atual = snapshot.data();
+            if (!atual || !Number.isSafeInteger(atual.quantidade) ||
+                atual.quantidade < item.quantidade || atual.valor !== item.valor) {
+                throw Object.assign(new Error('Produto alterado no estoque'), { code: 'estoque-alterado' });
+            }
+            return { ref, saldo: atual.quantidade - item.quantidade };
+        }));
+        for (const produto of produtos) transaction.update(produto.ref, { quantidade: produto.saldo });
+        transaction.set(vendaRef, venda);
+    });
 }
 
 export function getFirebaseTimestamp() {

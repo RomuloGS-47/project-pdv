@@ -1,4 +1,4 @@
-import { getState, setState, addToCarrinho, removeFromCarrinho, clearCarrinho } from './state.js';
+import { getState, setState, cartTotal, addToCarrinho, removeFromCarrinho, clearCarrinho } from './state.js';
 import { dom, showModal, hideModal, showSection, renderCarrinho, renderAll } from './ui.js';
 import { initFirebase, listenToEstoque, listenToVendasDiarias, saveProductToFirebase, finalizeSaleInFirebase, getFirebaseTimestamp } from './firebaseService.js';
 
@@ -7,7 +7,7 @@ async function initApp() {
     dom.loadingScreen.classList.remove('hidden');
     dom.userIdDisplay.textContent = getState().userId;
 
-    const user = await initFirebase();
+    await initFirebase();
 
     if (getState().isLocalTestMode) {
         dom.testModeBanner.classList.remove('hidden');
@@ -35,14 +35,19 @@ function loadLocalMockData() {
 
 const actions = {
     adicionarAoCarrinho: () => {
-        const { estoque } = getState();
+        const { estoque, finalizando } = getState();
+        if (finalizando) return;
         const itemEstoque = estoque.find(i => i.id === dom.produtoSelect.value);
-        const quantidade = parseInt(dom.quantidadeInput.value);
-        if (!itemEstoque || isNaN(quantidade) || quantidade <= 0) return;
+        const quantidade = Number(dom.quantidadeInput.value);
+        if (!itemEstoque || !Number.isSafeInteger(quantidade) || quantidade <= 0) {
+            showModal("Quantidade inválida", "Selecione um produto e informe uma quantidade inteira maior que zero.");
+            return;
+        }
 
         // VALIDAÇÃO: Verifica se a quantidade desejada está disponível no estoque
-        if (itemEstoque.quantidade < quantidade) {
-            showModal("Estoque Insuficiente", `Não há quantidade suficiente de "${itemEstoque.nome}" em estoque. Disponível: ${itemEstoque.quantidade}`);
+        const noCarrinho = getState().carrinho.find(item => item.id === itemEstoque.id)?.quantidade ?? 0;
+        if (itemEstoque.quantidade - noCarrinho < quantidade) {
+            showModal("Estoque Insuficiente", `Não há quantidade suficiente de "${itemEstoque.nome}" em estoque. Disponível: ${Math.max(0, itemEstoque.quantidade - noCarrinho)}`);
             return;
         }
 
@@ -50,43 +55,72 @@ const actions = {
         renderCarrinho();
     },
     removerDoCarrinho: (index) => {
+        if (getState().finalizando) return;
         removeFromCarrinho(index);
         renderCarrinho();
     },
     salvarProduto: async () => {
-        if (getState().isLocalTestMode) {
-            showModal("Aviso", "Em modo de teste, o salvamento de produtos está desativado.");
+        const nome = dom.estoqueNomeInput.value.trim();
+        const preco = dom.estoqueValorInput.value.trim();
+        const qtd = dom.estoqueQuantidadeInput.value.trim();
+        const valor = Number(preco);
+        const quantidade = Number(qtd);
+        if (!nome || nome.length > 100 || nome.includes('/') || nome === '.' || nome === '..' ||
+            /^__.*__$/.test(nome) || !/^\d+(\.\d{1,2})?$/.test(preco) ||
+            !Number.isSafeInteger(Math.round(valor * 100)) || valor <= 0 ||
+            !/^\d+$/.test(qtd) || !Number.isSafeInteger(quantidade)) {
+            showModal("Dados inválidos", "Informe nome válido, preço positivo com até dois decimais e quantidade inteira.");
             return;
         }
-        const nome = dom.estoqueNomeInput.value.trim();
-        const valor = parseFloat(dom.estoqueValorInput.value);
-        const quantidade = parseInt(dom.estoqueQuantidadeInput.value);
-        if (!nome || isNaN(valor) || valor <= 0 || isNaN(quantidade) || quantidade < 0) {
-            showModal("Erro", "Preencha todos os campos corretamente.");
+        if (getState().isLocalTestMode) {
+            const { estoque } = getState();
+            const existing = estoque.find(item => item.nome === nome);
+            const produto = { id: existing?.id ?? crypto.randomUUID(), nome, valor, quantidade };
+            setState({ estoque: [...estoque.filter(item => item.id !== produto.id), produto] });
+            renderAll();
+            showModal("Produto salvo", "O estoque da demonstração foi atualizado.");
             return;
         }
         await saveProductToFirebase(nome, valor, quantidade);
     },
     finalizarVenda: async () => {
-        const { carrinho, userId, isLocalTestMode } = getState();
-        if (isLocalTestMode) {
-            showModal("Aviso", "Em modo de teste, a finalização de vendas está desativada.");
+        const { carrinho, userId, isLocalTestMode, estoque, vendas, finalizando } = getState();
+        if (!carrinho.length || finalizando) return;
+        const semEstoque = carrinho.find(item => {
+            const atual = estoque.find(produto => produto.id === item.id);
+            return !atual || atual.quantidade < item.quantidade || atual.valor !== item.valor;
+        });
+        if (semEstoque) {
+            showModal("Carrinho desatualizado", "Remova e adicione novamente o item para conferir o preço e o estoque.");
             return;
         }
-        if (carrinho.length === 0) return;
+        setState({ finalizando: true });
+        renderCarrinho();
         const venda = {
-            total: carrinho.reduce((sum, item) => sum + item.valor * item.quantidade, 0),
+            total: cartTotal(carrinho),
             itens: carrinho.map(i => ({ nome: i.nome, quantidade: i.quantidade, valorUnitario: i.valor })),
-            timestamp: getFirebaseTimestamp(),
+            timestamp: isLocalTestMode ? new Date().toISOString() : getFirebaseTimestamp(),
             caixaId: userId
         };
         try {
-            await finalizeSaleInFirebase(venda, carrinho);
-            showModal("Sucesso", "Venda finalizada e estoque atualizado!");
+            if (isLocalTestMode) {
+                const quantidades = new Map(carrinho.map(item => [item.id, item.quantidade]));
+                setState({
+                    vendas: [{...venda, id: crypto.randomUUID()}, ...vendas],
+                    estoque: estoque.map(item => ({ ...item, quantidade: item.quantidade - (quantidades.get(item.id) ?? 0) }))
+                });
+            } else {
+                await finalizeSaleInFirebase(venda, carrinho);
+            }
             clearCarrinho();
-            renderCarrinho();
-        } catch (e) {
-            showModal("Erro", "Falha ao finalizar a venda.");
+            showModal("Venda registrada", "Estoque atualizado.");
+        } catch (error) {
+            showModal("Venda não registrada", error.code === 'estoque-alterado'
+                ? "Preço ou estoque mudou. Atualize o carrinho antes de tentar novamente."
+                : "Não foi possível gravar a venda. O carrinho foi mantido.");
+        } finally {
+            setState({ finalizando: false });
+            renderAll();
         }
     },
     hideModal,
@@ -103,7 +137,10 @@ window.app = actions;
 
 // --- INICIALIZAÇÃO ---
 document.addEventListener('DOMContentLoaded', () => {
-    initApp();
+    initApp().catch(() => {
+        dom.loadingScreen.classList.add('hidden');
+        showModal('Falha ao abrir', 'Recarregue a página para tentar novamente.');
+    });
     showSection('vendas');
     renderCarrinho();
 
@@ -119,6 +156,15 @@ document.addEventListener('DOMContentLoaded', () => {
     if (btnModalClose) {
         btnModalClose.addEventListener('click', () => window.app.hideModal());
     }
+
+    document.getElementById('btn-dark-mode').addEventListener('click', actions.toggleDarkMode);
+    document.getElementById('btn-add-carrinho').addEventListener('click', actions.adicionarAoCarrinho);
+    document.getElementById('btn-salvar-produto').addEventListener('click', actions.salvarProduto);
+    dom.btnFinalizarVenda.addEventListener('click', actions.finalizarVenda);
+    dom.carrinhoLista.addEventListener('click', event => {
+        const button = event.target.closest('button[data-cart-index]');
+        if (button) actions.removerDoCarrinho(Number(button.dataset.cartIndex));
+    });
 
     // --- Event Listeners para Abas ---
     document.getElementById('tab-vendas').addEventListener('click', () => showSection('vendas'));

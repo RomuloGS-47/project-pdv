@@ -85,3 +85,6 @@ html.dark .btn-primary:hover {
     from { opacity: 0; transform: translateY(-10px); }
     to { opacity: 1; transform: translateY(0); }
 }
+/* As abas continuam funcionando se a CDN estiver indisponível. */
+.hidden { display: none !important; }
+#test-mode-banner svg { width: 1.25rem; height: 1.25rem; }
